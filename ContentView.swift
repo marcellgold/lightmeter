@@ -6,6 +6,18 @@ enum Priority: String, CaseIterable, Identifiable {
     var title: String { self == .aperture ? "Set aperture" : "Set shutter" }
 }
 
+enum MeterMode: String, CaseIterable, Identifiable {
+    case film, cine
+    var id: Self { self }
+    var title: String { self == .film ? "Film / Stills" : "Cine / Video" }
+}
+
+enum CinePriority: String, CaseIterable, Identifiable {
+    case tStop, nd
+    var id: Self { self }
+    var title: String { self == .tStop ? "Get T-stop" : "Get ND" }
+}
+
 struct ExposureResult {
     var primary: String
     var secondary: String
@@ -28,6 +40,14 @@ struct ContentView: View {
     @AppStorage("film") private var film: ReciprocityProfile = .none
     @AppStorage("customP") private var customP: Double = 1.3
     @AppStorage("spot") private var spot = false
+    @AppStorage("meterMode") private var mode: MeterMode = .film
+    @AppStorage("cinePriority") private var cinePriority: CinePriority = .tStop
+    @AppStorage("ei") private var ei: Double = 800
+    @AppStorage("fps") private var fps: Double = 24
+    @AppStorage("angle") private var angle: Double = 180
+    @AppStorage("videoShutter") private var videoShutter: Double = 1.0 / 50
+    @AppStorage("useAngle") private var useAngle = true
+    @AppStorage("targetT") private var targetT: Double = 2.8
 
     @State private var heldEV: Double?
     @State private var spotPoint: CGPoint?
@@ -35,6 +55,14 @@ struct ContentView: View {
 
     private var apertureScale: StopScale { .aperture(thirds: thirdStops) }
     private var shutterScale: StopScale { .shutter(thirds: thirdStops) }
+    private var tStopScale: StopScale { .aperture(thirds: thirdStops, prefix: "T") }
+
+    /// Cine exposure time in seconds, from shutter angle or shutter speed.
+    private var cineShutterTime: Double {
+        useAngle
+            ? StopScale.shutterAngle.nearest(angle) / 360 / StopScale.fps.nearest(fps)
+            : StopScale.videoShutter.nearest(videoShutter)
+    }
 
     /// Calibrated EV at ISO 100 (held value if HOLD is on).
     private var ev100: Double? {
@@ -45,7 +73,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             preview
-                .containerRelativeFrame(.vertical) { height, _ in height * 0.42 }
+                .containerRelativeFrame(.vertical) { height, _ in height * (mode == .cine ? 0.34 : 0.42) }
                 .clipped()
             readout
                 .padding(.horizontal, 20)
@@ -237,6 +265,7 @@ struct ContentView: View {
 
     private var result: ExposureResult? {
         guard let ev100 else { return nil }
+        if mode == .cine { return cineResult(ev100: ev100) }
         // EV for the chosen film speed, minus light lost to filters.
         let ev = ev100 + log2(iso / 100) - filterStops
         let p = film.exponent(custom: customP)
@@ -279,23 +308,61 @@ struct ContentView: View {
         }
     }
 
+    private func cineResult(ev100: Double) -> ExposureResult {
+        let ev = ev100 + log2(ei / 100) - filterStops
+        let t = cineShutterTime
+        let n = ExposureMath.aperture(ev: ev, shutter: t)
+        let shutterText = useAngle
+            ? "\(StopScale.shutterAngle.label(angle)) @ \(StopScale.fps.label(fps)) fps"
+            : "\(Format.duration(t)) @ \(StopScale.fps.label(fps)) fps"
+
+        switch cinePriority {
+        case .tStop:
+            var r = ExposureResult(primary: tStopScale.label(n), secondary: shutterText,
+                                   exact: "exact " + Format.fNumber(n, precise: true, prefix: "T")
+                                       + "  ·  shutter " + Format.duration(t))
+            if n < tStopScale.values.first! * pow(2, -1.0 / 12) {
+                r.warning = "Too dark: raise EI, lower frame rate or open the shutter angle"
+            } else if n > 16 {
+                // Suggest the ND that brings the exposure back to a usable T-stop.
+                let stops = 2 * log2(n / 5.6)
+                r.warning = "Bright: about \(Format.ndDensity(stops)) (\(Format.stops(stops))) gets you to T5.6"
+            }
+            return r
+
+        case .nd:
+            let target = tStopScale.nearest(targetT)
+            let stops = 2 * log2(n / target)   // light to remove
+            let extra = filterStops > 0 ? " more" : ""
+            var r = ExposureResult(primary: "", secondary: "for " + tStopScale.label(target),
+                                   exact: "meter reads " + Format.fNumber(n, precise: true, prefix: "T")
+                                       + "  ·  " + shutterText)
+            if stops < 1.0 / 6 && stops > -1.0 / 6 {
+                r.primary = "No ND"
+            } else if stops > 0 {
+                r.primary = Format.ndDensity(stops)
+                r.exact = Format.stops(stops) + extra + " of ND  ·  " + r.exact
+            } else {
+                r.primary = "No ND"
+                r.warning = "Under by \(Format.stops(-stops)): open up, raise EI or add light"
+            }
+            return r
+        }
+    }
+
     // MARK: - Controls
 
     private var controls: some View {
-        VStack(spacing: 14) {
-            Picker("Mode", selection: $priority) {
-                ForEach(Priority.allCases) { Text($0.title).tag($0) }
+        VStack(spacing: 12) {
+            Picker("Meter", selection: $mode) {
+                ForEach(MeterMode.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
 
-            HStack(spacing: 0) {
-                StopControl(title: "ISO", scale: .iso, value: $iso)
-                Divider().frame(height: 44)
-                if priority == .aperture {
-                    StopControl(title: "Aperture", scale: apertureScale, value: $aperture)
-                } else {
-                    StopControl(title: "Shutter", scale: shutterScale, value: $shutter)
-                }
+            if mode == .film {
+                filmControls
+            } else {
+                cineControls
             }
 
             if !activeExtras.isEmpty {
@@ -318,10 +385,58 @@ struct ContentView: View {
         }
     }
 
+    private var filmControls: some View {
+        VStack(spacing: 10) {
+            Picker("Solve for", selection: $priority) {
+                ForEach(Priority.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 0) {
+                StopControl(title: "ISO", scale: .iso, value: $iso)
+                Divider().frame(height: 44)
+                if priority == .aperture {
+                    StopControl(title: "Aperture", scale: apertureScale, value: $aperture)
+                } else {
+                    StopControl(title: "Shutter", scale: shutterScale, value: $shutter)
+                }
+            }
+        }
+    }
+
+    private var cineControls: some View {
+        VStack(spacing: 10) {
+            Picker("Solve for", selection: $cinePriority) {
+                ForEach(CinePriority.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 0) {
+                StopControl(title: "EI", scale: .iso, value: $ei)
+                Divider().frame(height: 44)
+                StopControl(title: "FPS", scale: .fps, value: $fps)
+            }
+            HStack(spacing: 0) {
+                if useAngle {
+                    StopControl(title: "Shutter angle", scale: .shutterAngle, value: $angle)
+                } else {
+                    StopControl(title: "Shutter", scale: .videoShutter, value: $videoShutter)
+                }
+                if cinePriority == .nd {
+                    Divider().frame(height: 44)
+                    StopControl(title: "Target", scale: tStopScale, value: $targetT)
+                }
+            }
+        }
+    }
+
     private var activeExtras: String {
         var parts: [String] = []
-        if filterStops > 0 { parts.append("Filter +" + Format.stops(filterStops)) }
-        if film != .none { parts.append(film.name + " reciprocity") }
+        if filterStops > 0 {
+            parts.append(mode == .cine ? "ND on lens " + Format.ndDensity(filterStops)
+                                       : "Filter +" + Format.stops(filterStops))
+        }
+        if mode == .film, film != .none { parts.append(film.name + " reciprocity") }
         if abs(calibration) >= 0.05 { parts.append("Cal " + Format.signed(calibration) + " EV") }
         return parts.joined(separator: " · ")
     }

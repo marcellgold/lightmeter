@@ -52,15 +52,16 @@ struct StopScale {
 
     static var iso: StopScale { StopScale(
         values: [6, 8, 10, 12, 16, 20, 25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400,
-                 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400],
+                 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000,
+                 10000, 12800, 16000, 20000, 25600],
         format: { "\(Int($0))" }) }
 
-    static func aperture(thirds: Bool) -> StopScale {
+    static func aperture(thirds: Bool, prefix: String = "f/") -> StopScale {
         let full: [Double] = [1, 1.4, 2, 2.8, 4, 5.6, 8, 11, 16, 22, 32, 45, 64]
         let third: [Double] = [1, 1.1, 1.2, 1.4, 1.6, 1.8, 2, 2.2, 2.5, 2.8, 3.2, 3.5, 4, 4.5, 5, 5.6,
                                6.3, 7.1, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 25, 29, 32, 36, 40,
                                45, 51, 57, 64]
-        return StopScale(values: thirds ? third : full, format: { Format.fNumber($0) })
+        return StopScale(values: thirds ? third : full, format: { Format.fNumber($0, prefix: prefix) })
     }
 
     static func shutter(thirds: Bool) -> StopScale {
@@ -76,13 +77,38 @@ struct StopScale {
             : fullFractions.map { 1 / $0 } + fullSeconds
         return StopScale(values: values, format: { Format.duration($0) })
     }
+
+    /// Frame rates used by cinema and video cameras.
+    static var fps: StopScale {
+        StopScale(values: [12, 15, 23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 96, 100,
+                           119.88, 120, 240],
+                  format: { String(format: "%g", $0) })
+    }
+
+    /// Shutter angles in degrees.
+    static var shutterAngle: StopScale {
+        StopScale(values: [11.25, 22.5, 45, 90, 144, 172.8, 180, 216, 270, 360],
+                  format: { String(format: "%g°", $0) })
+    }
+
+    /// Shutter speeds found on video cameras.
+    static var videoShutter: StopScale {
+        let denominators: [Double] = [8000, 4000, 2000, 1000, 500, 250, 200, 125, 120, 100, 96, 60,
+                                      50, 48, 30, 25, 24]
+        return StopScale(values: denominators.map { 1 / $0 }, format: { Format.duration($0) })
+    }
 }
 
 enum Format {
-    static func fNumber(_ n: Double, precise: Bool = false) -> String {
-        if precise { return String(format: "f/%.1f", n) }
-        if n >= 10 || abs(n - n.rounded()) < 0.01 { return String(format: "f/%.0f", n) }
-        return String(format: "f/%.1f", n)
+    static func fNumber(_ n: Double, precise: Bool = false, prefix: String = "f/") -> String {
+        if precise { return prefix + String(format: "%.1f", n) }
+        if n >= 10 || abs(n - n.rounded()) < 0.01 { return prefix + String(format: "%.0f", n) }
+        return prefix + String(format: "%.1f", n)
+    }
+
+    /// ND filter strength as optical density (0.3 per stop), e.g. "ND 0.9".
+    static func ndDensity(_ stops: Double) -> String {
+        String(format: "ND %.1f", (stops * 3).rounded() / 3 * 0.3)
     }
 
     static func duration(_ t: Double) -> String {

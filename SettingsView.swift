@@ -10,7 +10,18 @@ struct SettingsView: View {
     @AppStorage("film") private var film: ReciprocityProfile = .none
     @AppStorage("customP") private var customP: Double = 1.3
 
+    @AppStorage("useAngle") private var useAngle = true
+
     @State private var referenceEV: Double = 12
+    @State private var useCameraSettings = true
+    @State private var refISO: Double = 100
+    @State private var refAperture: Double = 8
+    @State private var refShutter: Double = 1.0 / 125
+
+    /// EV at ISO 100 implied by a camera's correctly-exposed settings.
+    private var cameraReferenceEV: Double {
+        log2(refAperture * refAperture / refShutter) - log2(refISO / 100)
+    }
 
     var body: some View {
         NavigationStack {
@@ -20,17 +31,29 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Shutter", selection: $useAngle) {
+                        Text("Angle (°)").tag(true)
+                        Text("Speed (1/x)").tag(false)
+                    }
+                } header: {
+                    Text("Cine / Video")
+                } footer: {
+                    Text("Cinema cameras usually use shutter angle (180° = half the frame time). Many video cameras use shutter speed instead.")
+                }
+
+                Section {
                     Stepper(value: $filterStops, in: 0...20, step: 1.0 / 3) {
                         HStack {
                             Text("Filter factor")
                             Spacer()
-                            Text(Format.stops(filterStops)).foregroundStyle(.secondary)
+                            Text(Format.stops(filterStops) + (filterStops > 0 ? " · " + Format.ndDensity(filterStops) : ""))
+                                .foregroundStyle(.secondary)
                         }
                     }
                 } header: {
                     Text("Filter compensation")
                 } footer: {
-                    Text("For ND filters (ND8 = 3 stops, ND1000 = 10 stops) and B&W contrast filters (yellow ≈ 1, orange ≈ 2, red ≈ 3 stops).")
+                    Text("Filters already on the lens or set in the camera (e.g. internal ND). ND 0.3 = 1 stop, ND 0.9 = 3 stops, ND8 = 3 stops, ND1000 = 10 stops. B&W filters: yellow ≈ 1, orange ≈ 2, red ≈ 3 stops.")
                 }
 
                 Section {
@@ -45,7 +68,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Film reciprocity")
                 } footer: {
-                    Text("For metered times longer than 1 s, the corrected time is metered time raised to the power p (Ilford's formula). Check your film's datasheet.")
+                    Text("Film mode only. For metered times longer than 1 s, the corrected time is metered time raised to the power p (Ilford's formula). Check your film's datasheet.")
                 }
 
                 Section {
@@ -64,22 +87,47 @@ struct SettingsView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
-                        Stepper(value: $referenceEV, in: -6...22, step: 0.1) {
+                        Picker("Reference", selection: $useCameraSettings) {
+                            Text("Camera settings").tag(true)
+                            Text("EV value").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        if useCameraSettings {
+                            Picker("ISO / EI", selection: $refISO) {
+                                ForEach(StopScale.iso.values, id: \.self) { Text(StopScale.iso.format($0)).tag($0) }
+                            }
+                            Picker("Aperture", selection: $refAperture) {
+                                let scale = StopScale.aperture(thirds: true)
+                                ForEach(scale.values, id: \.self) { Text(scale.format($0)).tag($0) }
+                            }
+                            Picker("Shutter", selection: $refShutter) {
+                                let scale = StopScale.shutter(thirds: true)
+                                ForEach(scale.values, id: \.self) { Text(scale.format($0)).tag($0) }
+                            }
                             HStack {
-                                Text("Reference meter")
+                                Text("Camera says")
                                 Spacer()
-                                Text("EV " + Format.ev(referenceEV)).monospacedDigit()
+                                Text("EV " + Format.ev(cameraReferenceEV)).monospacedDigit()
+                            }
+                        } else {
+                            Stepper(value: $referenceEV, in: -6...22, step: 0.1) {
+                                HStack {
+                                    Text("Reference meter")
+                                    Spacer()
+                                    Text("EV " + Format.ev(referenceEV)).monospacedDigit()
+                                }
                             }
                         }
                         Button("Match reference") {
-                            calibration = ((referenceEV - raw) * 10).rounded() / 10
+                            let reference = useCameraSettings ? cameraReferenceEV : referenceEV
+                            calibration = ((reference - raw) * 10).rounded() / 10
                         }
                     }
                     Button("Reset offset", role: .destructive) { calibration = 0 }
                 } header: {
                     Text("Calibration")
                 } footer: {
-                    Text("Point the phone and a meter you trust at the same evenly lit, mid-tone subject. Set the reference meter's reading as EV at ISO 100, then tap Match reference. Repeat in bright and dim light to check it holds.")
+                    Text("Fill the phone's view and the reference with the same evenly lit grey card. Enter the settings that give a correct exposure of the card on your camera (meter at zero, or 18% grey on false colour / waveform), or a handheld meter's EV at ISO 100, then tap Match reference.")
                 }
 
                 Section("Camera values (diagnostics)") {
