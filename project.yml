@@ -1,4 +1,3 @@
-# Optional: generate the Xcode project with XcodeGen (brew install xcodegen && xcodegen)
 name: LightMeter
 options:
   bundleIdPrefix: com.example
@@ -8,7 +7,13 @@ targets:
   LightMeter:
     type: application
     platform: iOS
-    sources: [LightMeter]
+    sources:
+      - CameraMeter.swift
+      - CameraPreview.swift
+      - ContentView.swift
+      - ExposureMath.swift
+      - LightMeterApp.swift
+      - SettingsView.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.lightmeter
