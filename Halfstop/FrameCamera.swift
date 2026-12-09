@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Combine
 
 /// Camera for the framing viewfinder: chooses the phone lens and zoom that best show a

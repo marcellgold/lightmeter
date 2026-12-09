@@ -179,14 +179,54 @@ struct ViewfinderView: View {
         return CGRect(x: image.midX - w / 2, y: image.midY - h / 2, width: w, height: h)
     }
 
-    var body: some View {
-        GeometryReader { geo in
-            let full = CGRect(origin: .zero, size: geo.size)
-            let image = AVMakeRect(aspectRatio: CGSize(width: camera.phoneFOV.aspect, height: 1), insideRect: full)
+    /// True when the phone is turned with the home indicator / charging port on the right.
+    @State private var portOnRight = true
 
-            ZStack {
+    /// The app stays in portrait; the viewfinder draws itself sideways, matching the way the
+    /// phone is held. More reliable than asking iOS to rotate a single screen.
+    var body: some View {
+        GeometryReader { outer in
+            let size = CGSize(width: outer.size.height, height: outer.size.width)
+            viewfinder(size: size)
+                .frame(width: size.width, height: size.height)
+                .rotationEffect(.degrees(portOnRight ? 90 : -90))
+                .position(x: outer.size.width / 2, y: outer.size.height / 2)
+        }
+        .background(Color.black)
+        .ignoresSafeArea()
+        .statusBarHidden()
+        .onAppear {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            updateOrientation()
+            camera.start()
+            camera.show(target(focal))
+        }
+        .onDisappear {
+            camera.stop()
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            updateOrientation()
+        }
+        .onChange(of: focal) { _, f in camera.show(target(f)) }
+    }
+
+    private func updateOrientation() {
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: portOnRight = true     // device turned anticlockwise
+        case .landscapeRight: portOnRight = false   // device turned clockwise
+        default: break                              // keep the last sideways orientation
+        }
+    }
+
+    private func viewfinder(size: CGSize) -> some View {
+        let full = CGRect(origin: .zero, size: size)
+        let image = AVMakeRect(aspectRatio: CGSize(width: camera.phoneFOV.aspect, height: 1), insideRect: full)
+
+        return ZStack {
                 Color.black
-                CameraPreview(session: camera.session, gravity: .resizeAspect, rotationAngle: 0)
+                CameraPreview(session: camera.session, gravity: .resizeAspect,
+                              rotationAngle: portOnRight ? 0 : 180)
 
                 if let sol = camera.solution {
                     let frameRect = centered(CGSize(width: sol.widthFraction, height: sol.heightFraction), in: image)
@@ -232,19 +272,6 @@ struct ViewfinderView: View {
 
                 overlayControls
             }
-        }
-        .ignoresSafeArea()
-        .statusBarHidden()
-        .onAppear {
-            OrientationLock.set(.landscapeRight)
-            camera.start()
-            camera.show(target(focal))
-        }
-        .onDisappear {
-            camera.stop()
-            OrientationLock.set(.portrait)
-        }
-        .onChange(of: focal) { _, f in camera.show(target(f)) }
     }
 
     private var overlayControls: some View {
@@ -295,7 +322,7 @@ struct ViewfinderView: View {
             }
             .frame(maxWidth: 520)
         }
-        .padding(.horizontal, 50)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 56)
+        .padding(.vertical, 20)
     }
 }
