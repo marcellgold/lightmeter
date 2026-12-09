@@ -2,35 +2,43 @@
 import Combine
 
 /// Camera for the framing viewfinder: chooses the phone lens and zoom that best show a
-/// target camera + lens frame.
+/// target camera + lens frame. All session work happens on a background queue, so the screen
+/// never waits for the camera.
 @MainActor
 final class FrameCamera: ObservableObject {
     enum PhoneLens { case wide, ultraWide }
 
     @Published private(set) var phoneLens: PhoneLens = .wide
     @Published private(set) var solution: Framing.Solution?
-    /// Horizontal angle of view (radians) and image aspect of the current phone lens at zoom 1.
+    /// Horizontal angle of view (radians, along the image's long side) and image aspect of the
+    /// current phone lens at zoom 1.
     @Published private(set) var phoneFOV: (horizontal: Double, aspect: Double) = (1.2, 16.0 / 9.0)
     @Published private(set) var denied = false
+    /// False while the camera is starting or switching lenses.
+    @Published private(set) var ready = false
 
     let session = AVCaptureSession()
-    private var input: AVCaptureDeviceInput?
     private var fovCache: [PhoneLens: (horizontal: Double, aspect: Double)] = [:]
+    private var activeLens: PhoneLens?
+    private var pendingTarget: Framing.Frame?
     private let wideDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
     private let ultraWideDevice = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
-    private static let queue = DispatchQueue(label: "framing.session")
+    private static let queue = DispatchQueue(label: "halfstop.framing")
 
     var hasUltraWide: Bool { ultraWideDevice != nil }
-    private var device: AVCaptureDevice? { input?.device }
+
+    private func device(for lens: PhoneLens) -> AVCaptureDevice? {
+        lens == .wide ? wideDevice : ultraWideDevice
+    }
 
     func start() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            run()
+            switchTo(.wide)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 Task { @MainActor in
-                    if granted { self?.run() } else { self?.denied = true }
+                    if granted { self?.switchTo(.wide) } else { self?.denied = true }
                 }
             }
         default:
@@ -45,70 +53,62 @@ final class FrameCamera: ObservableObject {
         }
     }
 
-    private func run() {
-        if input == nil { use(.wide) }
+    /// Puts a phone lens into the session (in the background), then applies the latest frame.
+    private func switchTo(_ lens: PhoneLens) {
+        guard let dev = device(for: lens) else { return }
+        activeLens = lens
+        ready = false
         let session = self.session
-        Self.queue.async {
-            if !session.isRunning { session.startRunning() }
-        }
-    }
-
-    private func use(_ lens: PhoneLens) {
-        guard let dev = (lens == .wide ? wideDevice : ultraWideDevice) else { return }
-        if input?.device == dev { return }
-        // Reconfigure on the session queue, after any pending start/stop has finished:
-        // changing a session while it is starting up crashes the app.
-        let session = self.session
-        let oldInput = input
-        guard let newInput = try? AVCaptureDeviceInput(device: dev) else { return }
-        let added: Bool = Self.queue.sync {
+        Self.queue.async { [weak self] in
             session.beginConfiguration()
-            if let oldInput { session.removeInput(oldInput) }
+            for input in session.inputs { session.removeInput(input) }
             session.sessionPreset = .high
-            var ok = false
-            if session.canAddInput(newInput) {
-                session.addInput(newInput)
-                ok = true
-            } else if let oldInput, session.canAddInput(oldInput) {
-                session.addInput(oldInput)
+            if let input = try? AVCaptureDeviceInput(device: dev), session.canAddInput(input) {
+                session.addInput(input)
             }
             session.commitConfiguration()
-            return ok
-        }
-        guard added else { return }
-        input = newInput
-        phoneLens = lens
+            if !session.isRunning { session.startRunning() }
 
-        let dims = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
-        let aspect = dims.height > 0 ? Double(dims.width) / Double(dims.height) : 16.0 / 9.0
-        let fov = (horizontal: Double(dev.activeFormat.videoFieldOfView) * .pi / 180, aspect: aspect)
-        fovCache[lens] = fov
-        phoneFOV = fov
+            let dims = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
+            let aspect = dims.height > 0 ? Double(dims.width) / Double(dims.height) : 16.0 / 9.0
+            let fov = Double(dev.activeFormat.videoFieldOfView) * .pi / 180
+            Task { @MainActor in
+                guard let self, self.activeLens == lens else { return }
+                self.fovCache[lens] = (fov, aspect)
+                self.phoneFOV = (fov, aspect)
+                self.phoneLens = lens
+                self.ready = true
+                if let target = self.pendingTarget { self.show(target) }
+            }
+        }
     }
 
     /// Shows the given frame: picks the phone lens, sets the zoom and publishes where the frame
-    /// lines go.
+    /// lines go. Safe to call while the camera is still starting; it is applied once ready.
     func show(_ target: Framing.Frame) {
-        if input == nil { use(.wide) }
-        guard let wide = fovCache[.wide] ?? fovCache[phoneLens] else { return }
+        pendingTarget = target
+        guard let wide = fovCache[.wide] else { return }
 
         // The ultra-wide is only used when the main camera can't see the whole frame.
         let onWide = Framing.solve(phoneHorizontal: wide.horizontal, phoneAspect: wide.aspect,
                                    targetHorizontal: target.horizontal, targetVertical: target.vertical,
                                    minZoom: 1, maxZoom: 100)
-        use(onWide.tooWide && hasUltraWide ? .ultraWide : .wide)
+        let wanted: PhoneLens = onWide.tooWide && hasUltraWide ? .ultraWide : .wide
+        if wanted != activeLens {
+            switchTo(wanted)
+            return
+        }
+        guard ready, let fov = fovCache[wanted], let d = device(for: wanted) else { return }
 
-        guard let d = device, let fov = fovCache[phoneLens] else { return }
+        let lo = Double(d.minAvailableVideoZoomFactor)
+        let hi = min(Double(d.maxAvailableVideoZoomFactor), 30)
         let result = Framing.solve(phoneHorizontal: fov.horizontal, phoneAspect: fov.aspect,
                                    targetHorizontal: target.horizontal, targetVertical: target.vertical,
-                                   minZoom: Double(d.minAvailableVideoZoomFactor),
-                                   maxZoom: min(Double(d.maxAvailableVideoZoomFactor), 30))
-        let lo = Double(d.minAvailableVideoZoomFactor), hi = Double(d.maxAvailableVideoZoomFactor)
+                                   minZoom: lo, maxZoom: hi)
         guard result.zoom.isFinite, result.widthFraction.isFinite, result.heightFraction.isFinite else { return }
-        let zoom = min(max(result.zoom, lo), hi)
         do {
             try d.lockForConfiguration()
-            d.videoZoomFactor = CGFloat(zoom)
+            d.videoZoomFactor = CGFloat(min(max(result.zoom, lo), hi))
             d.unlockForConfiguration()
         } catch {}
         solution = result

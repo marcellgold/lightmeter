@@ -174,23 +174,42 @@ struct ViewfinderView: View {
                       height: tan(frame.vertical / 2) * zoom / tanPV)
     }
 
-    private func centered(_ fraction: CGSize, in image: CGRect) -> CGRect {
-        let w = image.width * fraction.width, h = image.height * fraction.height
+    /// A frame given as fractions of the landscape image, placed on the portrait screen.
+    /// The landscape horizontal axis runs along the screen's vertical axis.
+    private func screenRect(_ fraction: CGSize, in image: CGRect) -> CGRect {
+        let w = image.width * fraction.height, h = image.height * fraction.width
         return CGRect(x: image.midX - w / 2, y: image.midY - h / 2, width: w, height: h)
     }
 
     /// True when the phone is turned with the home indicator / charging port on the right.
     @State private var portOnRight = true
 
-    /// The app stays in portrait; the viewfinder draws itself sideways, matching the way the
-    /// phone is held. More reliable than asking iOS to rotate a single screen.
+    /// The camera preview stays in the phone's normal (portrait) orientation, which shows the
+    /// scene correctly however the phone is held. Frame lines are drawn to match it, and only
+    /// the text and buttons are turned sideways.
     var body: some View {
-        GeometryReader { outer in
-            let size = CGSize(width: outer.size.height, height: outer.size.width)
-            viewfinder(size: size)
-                .frame(width: size.width, height: size.height)
-                .rotationEffect(.degrees(portOnRight ? 90 : -90))
-                .position(x: outer.size.width / 2, y: outer.size.height / 2)
+        GeometryReader { geo in
+            let screen = CGRect(origin: .zero, size: geo.size)
+            let image = AVMakeRect(aspectRatio: CGSize(width: 1, height: camera.phoneFOV.aspect),
+                                   insideRect: screen)
+            let sideways = CGSize(width: geo.size.height, height: geo.size.width)
+
+            ZStack {
+                Color.black
+                CameraPreview(session: camera.session, gravity: .resizeAspect)
+
+                if let sol = camera.solution, camera.ready {
+                    frameLines(sol, image: image, screen: screen)
+                }
+                if !camera.ready {
+                    ProgressView().tint(.white).scaleEffect(1.5)
+                }
+
+                overlayControls(tooWide: camera.ready && (camera.solution?.tooWide ?? false))
+                    .frame(width: sideways.width, height: sideways.height)
+                    .rotationEffect(.degrees(portOnRight ? 90 : -90))
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+            }
         }
         .background(Color.black)
         .ignoresSafeArea()
@@ -219,62 +238,42 @@ struct ViewfinderView: View {
         }
     }
 
-    private func viewfinder(size: CGSize) -> some View {
-        let full = CGRect(origin: .zero, size: size)
-        let image = AVMakeRect(aspectRatio: CGSize(width: camera.phoneFOV.aspect, height: 1), insideRect: full)
+    @ViewBuilder
+    private func frameLines(_ sol: Framing.Solution, image: CGRect, screen: CGRect) -> some View {
+        let frameRect = screenRect(CGSize(width: sol.widthFraction, height: sol.heightFraction), in: image)
 
-        return ZStack {
-                Color.black
-                CameraPreview(session: camera.session, gravity: .resizeAspect,
-                              rotationAngle: portOnRight ? 0 : 180)
+        Path { p in
+            p.addRect(screen)
+            p.addRect(frameRect)
+        }
+        .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+        .allowsHitTesting(false)
 
-                if let sol = camera.solution {
-                    let frameRect = centered(CGSize(width: sol.widthFraction, height: sol.heightFraction), in: image)
+        if aspect > 0 {
+            let sensorFrame = Framing.frame(sensorW: sensorW, sensorH: sensorH, focal: focal,
+                                            squeeze: squeeze, aspect: 0)
+            let sensorRect = screenRect(fractions(of: sensorFrame, zoom: sol.zoom), in: image)
+            Rectangle()
+                .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+                .frame(width: sensorRect.width, height: sensorRect.height)
+                .position(x: sensorRect.midX, y: sensorRect.midY)
+                .allowsHitTesting(false)
+        }
 
-                    Path { p in
-                        p.addRect(full)
-                        p.addRect(frameRect)
-                    }
-                    .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
-                    .allowsHitTesting(false)
+        Rectangle()
+            .stroke(Color.white, lineWidth: 1.5)
+            .frame(width: frameRect.width, height: frameRect.height)
+            .position(x: frameRect.midX, y: frameRect.midY)
+            .allowsHitTesting(false)
 
-                    if aspect > 0 {
-                        let sensorFrame = Framing.frame(sensorW: sensorW, sensorH: sensorH, focal: focal,
-                                                        squeeze: squeeze, aspect: 0)
-                        let sensorRect = centered(fractions(of: sensorFrame, zoom: sol.zoom), in: image)
-                        Rectangle()
-                            .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
-                            .frame(width: sensorRect.width, height: sensorRect.height)
-                            .position(x: sensorRect.midX, y: sensorRect.midY)
-                            .allowsHitTesting(false)
-                    }
-
-                    Rectangle()
-                        .stroke(Color.white, lineWidth: 1.5)
-                        .frame(width: frameRect.width, height: frameRect.height)
-                        .position(x: frameRect.midX, y: frameRect.midY)
-                        .allowsHitTesting(false)
-
-                    Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .ultraLight))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .position(x: frameRect.midX, y: frameRect.midY)
-                        .allowsHitTesting(false)
-
-                    if sol.tooWide {
-                        Text("Wider than the phone camera can see. The frame lines go past the edge of the image.")
-                            .font(.caption)
-                            .padding(8)
-                            .background(.red.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
-                            .position(x: full.midX, y: full.midY)
-                    }
-                }
-
-                overlayControls
-            }
+        Image(systemName: "plus")
+            .font(.system(size: 18, weight: .ultraLight))
+            .foregroundStyle(.white.opacity(0.8))
+            .position(x: frameRect.midX, y: frameRect.midY)
+            .allowsHitTesting(false)
     }
 
-    private var overlayControls: some View {
+    private func overlayControls(tooWide: Bool) -> some View {
         VStack {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -302,6 +301,13 @@ struct ViewfinderView: View {
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 .tint(.white)
+            }
+            Spacer()
+            if tooWide {
+                Text("Wider than the phone camera can see. The frame lines go past the edge of the image.")
+                    .font(.caption)
+                    .padding(8)
+                    .background(.red.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
             }
             Spacer()
             ScrollView(.horizontal, showsIndicators: false) {
