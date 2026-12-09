@@ -102,7 +102,7 @@ final class CameraMeter: ObservableObject {
     enum Status { case starting, running, denied, unavailable }
 
     /// Diameter of the spot circle on screen, in points.
-    static let spotDiameter: CGFloat = 44
+    static let spotDiameter: CGFloat = 28
 
     @Published private(set) var status: Status = .starting
     /// Smoothed, uncalibrated EV at ISO 100.
@@ -130,6 +130,9 @@ final class CameraMeter: ObservableObject {
     private var spotMode = false
     private var exposurePoint = CGPoint(x: 0.5, y: 0.5)
     private var spotRegion = FrameAnalyzer.defaultRegion
+    /// Exposure compensation used in spot mode to keep the spot itself correctly exposed.
+    private var spotBias: Float = 0
+    private var biasTick = 0
 
     /// Linear brightness that a correctly exposed mid-grey produces in the video frames.
     /// Learned from the camera's auto-exposure on even scenes, and set exactly by calibration.
@@ -184,6 +187,7 @@ final class CameraMeter: ObservableObject {
         exposurePoint = spot ? CGPoint(x: region.midX, y: region.midY) : CGPoint(x: 0.5, y: 0.5)
         analyzer.setRegion(region)
         applyExposurePoint()
+        if !spot, let d = device { setBias(0, on: d) }
         smoothed = nil
     }
 
@@ -227,6 +231,11 @@ final class CameraMeter: ObservableObject {
     /// auto-exposure and returns the uncalibrated EV to compare against the reference.
     func calibrateToCurrentView() -> Double? {
         guard let d = device, let raw = autoExposureEV(d) else { return ev100 }
+        // In spot mode the camera runs with exposure compensation, so only the plain
+        // correction is calibrated there; Center mode calibrates both modes.
+        if spotMode {
+            return ev100
+        }
         if let s = analyzer.latestSample(), s.spot > 0, !s.clippedHigh, !s.clippedLow {
             midGrey = s.spot * pow(2, -Double(d.exposureTargetOffset))
             midGreyCalibrated = true
@@ -291,7 +300,13 @@ final class CameraMeter: ObservableObject {
                 device.isVideoHDREnabled = false
             }
             device.activeMaxExposureDuration = device.activeFormat.maxExposureDuration
+            // One tone curve for the whole image: stops the phone brightening dark areas and
+            // darkening bright ones locally, which would leak the surroundings into the spot.
+            if device.activeFormat.isGlobalToneMappingSupported {
+                device.isGlobalToneMappingEnabled = true
+            }
             device.unlockForConfiguration()
+            spotBias = 0
         } catch {}
         applyExposurePoint()
     }
@@ -329,6 +344,28 @@ final class CameraMeter: ObservableObject {
         return ExposureMath.ev100(aperture: aperture, shutter: shutter, iso: iso, targetOffset: offset)
     }
 
+    /// In spot mode, nudge the camera's exposure until the spot itself sits at mid-grey, where
+    /// the measurement is most accurate (never crushed to black or blown to white). The reading
+    /// comes from the real shutter/ISO, so this changes accuracy, not the result.
+    private func steerExposure(toward s: FrameAnalyzer.Sample, device d: AVCaptureDevice) {
+        biasTick += 1
+        guard biasTick % 3 == 0, !d.isAdjustingExposure else { return }
+        let error = log2(s.spot / midGrey)          // + means the spot is too bright in the image
+        guard error.isFinite, abs(error) > 0.2 else { return }
+        let low = max(d.minExposureTargetBias, -6), high = min(d.maxExposureTargetBias, 6)
+        let target = min(max(spotBias - Float(error) * 0.6, low), high)
+        if abs(target - spotBias) > 0.05 { setBias(target, on: d) }
+    }
+
+    private func setBias(_ bias: Float, on d: AVCaptureDevice) {
+        do {
+            try d.lockForConfiguration()
+            d.setExposureTargetBias(bias, completionHandler: nil)
+            d.unlockForConfiguration()
+            spotBias = bias
+        } catch {}
+    }
+
     private func poll() {
         guard let d = device, let aeEV = autoExposureEV(d) else { return }
         let offset = Double(d.exposureTargetOffset)
@@ -341,6 +378,7 @@ final class CameraMeter: ObservableObject {
                 let settingsEV = aeEV - offset
                 reading = settingsEV + log2(s.spot / midGrey)
                 clipped = s.clippedHigh || s.clippedLow
+                steerExposure(toward: s, device: d)
             } else if !midGreyCalibrated, abs(offset) < 0.15, !d.isAdjustingExposure,
                       !s.clippedHigh, !s.clippedLow, s.frame > 0,
                       abs(log2(s.spot / s.frame)) < 0.25 {

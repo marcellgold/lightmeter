@@ -56,14 +56,27 @@ final class FrameCamera: ObservableObject {
     private func use(_ lens: PhoneLens) {
         guard let dev = (lens == .wide ? wideDevice : ultraWideDevice) else { return }
         if input?.device == dev { return }
-        session.beginConfiguration()
-        if let input { session.removeInput(input) }
-        session.sessionPreset = .high
-        if let newInput = try? AVCaptureDeviceInput(device: dev), session.canAddInput(newInput) {
-            session.addInput(newInput)
-            input = newInput
+        // Reconfigure on the session queue, after any pending start/stop has finished:
+        // changing a session while it is starting up crashes the app.
+        let session = self.session
+        let oldInput = input
+        guard let newInput = try? AVCaptureDeviceInput(device: dev) else { return }
+        let added: Bool = Self.queue.sync {
+            session.beginConfiguration()
+            if let oldInput { session.removeInput(oldInput) }
+            session.sessionPreset = .high
+            var ok = false
+            if session.canAddInput(newInput) {
+                session.addInput(newInput)
+                ok = true
+            } else if let oldInput, session.canAddInput(oldInput) {
+                session.addInput(oldInput)
+            }
+            session.commitConfiguration()
+            return ok
         }
-        session.commitConfiguration()
+        guard added else { return }
+        input = newInput
         phoneLens = lens
 
         let dims = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
@@ -90,9 +103,12 @@ final class FrameCamera: ObservableObject {
                                    targetHorizontal: target.horizontal, targetVertical: target.vertical,
                                    minZoom: Double(d.minAvailableVideoZoomFactor),
                                    maxZoom: min(Double(d.maxAvailableVideoZoomFactor), 30))
+        let lo = Double(d.minAvailableVideoZoomFactor), hi = Double(d.maxAvailableVideoZoomFactor)
+        guard result.zoom.isFinite, result.widthFraction.isFinite, result.heightFraction.isFinite else { return }
+        let zoom = min(max(result.zoom, lo), hi)
         do {
             try d.lockForConfiguration()
-            d.videoZoomFactor = CGFloat(result.zoom)
+            d.videoZoomFactor = CGFloat(zoom)
             d.unlockForConfiguration()
         } catch {}
         solution = result
