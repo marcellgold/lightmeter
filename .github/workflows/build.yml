@@ -1,4 +1,4 @@
-name: Build iPhone app (unsigned .ipa)
+name: Build Halfstop (unsigned .ipa)
 
 on:
   push:
@@ -17,19 +17,25 @@ jobs:
 
       - name: Build (no code signing; Sideloadly signs it later)
         run: |
-          xcodebuild -project LightMeter.xcodeproj -target LightMeter \
+          set -o pipefail
+          xcodebuild -project Halfstop.xcodeproj -target Halfstop \
             -configuration Release -sdk iphoneos \
             SYMROOT="$PWD/build" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
+            build 2>&1 | tee build.log | grep -E "error:|warning: .*(isolat|Sendable)|BUILD" || true
+          test -d build/Release-iphoneos/Halfstop.app
+
+      - name: Show compile errors
+        if: failure()
+        run: grep -E "error:" -A3 build.log | head -100 || true
 
       - name: Package .ipa
         run: |
           mkdir Payload
-          cp -R build/Release-iphoneos/LightMeter.app Payload/
-          zip -qry LightMeter.ipa Payload
+          cp -R build/Release-iphoneos/Halfstop.app Payload/
+          zip -qry Halfstop.ipa Payload
 
       - uses: actions/upload-artifact@v4
         with:
-          name: LightMeter-ipa
-          path: LightMeter.ipa
+          name: Halfstop-ipa
+          path: Halfstop.ipa

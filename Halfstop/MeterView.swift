@@ -26,7 +26,7 @@ struct ExposureResult {
     var reciprocity: String?
 }
 
-struct ContentView: View {
+struct MeterView: View {
     @StateObject private var meter = CameraMeter()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -52,6 +52,9 @@ struct ContentView: View {
     @State private var heldEV: Double?
     @State private var spotPoint: CGPoint?
     @State private var showSettings = false
+    @State private var showLadder = false
+    @State private var isVisible = false
+    @State private var pinchStartZoom: Double = 1
 
     private var apertureScale: StopScale { .aperture(thirds: thirdStops) }
     private var shutterScale: StopScale { .shutter(thirds: thirdStops) }
@@ -87,12 +90,31 @@ struct ContentView: View {
         .sheet(isPresented: $showSettings) {
             SettingsView(meter: meter)
         }
+        .sheet(isPresented: $showLadder) {
+            NavigationStack {
+                StopLadderView(highlight: ladderHighlight, prefix: mode == .cine ? "T" : "f/")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showLadder = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .sensoryFeedback(.impact, trigger: heldEV)
         .onAppear {
+            isVisible = true
             meter.start()
+            meter.setMetering(spot: spot, at: nil)
             UIApplication.shared.isIdleTimerDisabled = true
         }
+        .onDisappear {
+            isVisible = false
+            meter.stop()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .onChange(of: scenePhase) { _, phase in
+            guard isVisible else { return }
             switch phase {
             case .active:
                 meter.resume()
@@ -112,23 +134,29 @@ struct ContentView: View {
         Binding(get: { spot }, set: { newValue in
             spot = newValue
             spotPoint = nil
-            meter.setMeteringPoint(nil)
+            meter.setMetering(spot: newValue, at: nil)
         })
     }
 
     private var preview: some View {
         GeometryReader { geo in
             ZStack {
-                CameraPreview(session: meter.session) { viewPoint, devicePoint in
-                    spot = true
-                    spotPoint = viewPoint
-                    meter.setMeteringPoint(devicePoint)
-                }
+                CameraPreview(session: meter.session,
+                              onLayer: { meter.attach($0) },
+                              onTap: { viewPoint in
+                                  spot = true
+                                  spotPoint = viewPoint
+                                  meter.setMetering(spot: true, at: viewPoint)
+                              },
+                              onPinch: { scale, state in
+                                  if state == .began { pinchStartZoom = meter.zoom }
+                                  meter.setZoom(pinchStartZoom * Double(scale))
+                              })
 
                 if spot {
                     Circle()
                         .stroke(Color.yellow, lineWidth: 2)
-                        .frame(width: 64, height: 64)
+                        .frame(width: CameraMeter.spotDiameter, height: CameraMeter.spotDiameter)
                         .position(spotPoint ?? CGPoint(x: geo.size.width / 2, y: geo.size.height / 2))
                         .allowsHitTesting(false)
                 } else {
@@ -149,6 +177,13 @@ struct ContentView: View {
                         .pickerStyle(.segmented)
                         .frame(width: 170)
                         Spacer()
+                        Button { showLadder = true } label: {
+                            Image(systemName: "list.number")
+                                .font(.title3)
+                                .padding(10)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .tint(.white)
                         Button { showSettings = true } label: {
                             Image(systemName: "gearshape.fill")
                                 .font(.title3)
@@ -160,16 +195,63 @@ struct ContentView: View {
                     .padding(12)
                     Spacer()
                     if spot && spotPoint == nil {
-                        Text("Tap to meter a spot")
+                        Text("Tap to meter a spot · pinch to zoom")
                             .font(.caption)
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .background(.ultraThinMaterial, in: Capsule())
-                            .padding(.bottom, 10)
                             .allowsHitTesting(false)
                     }
+                    zoomBar
+                        .padding(.bottom, 10)
                 }
             }
         }
+    }
+
+    private var zoomBar: some View {
+        HStack(spacing: 8) {
+            ForEach([1.0, 2.0, 5.0, 10.0], id: \.self) { z in
+                let selected = abs(meter.zoom - z) < 0.05
+                Button {
+                    meter.setZoom(z)
+                } label: {
+                    Text(selected ? String(format: "%.0f×", z) : String(format: "%.0f", z))
+                        .font(.caption.bold().monospacedDigit())
+                        .frame(width: 34, height: 34)
+                        .background(selected ? Color.orange.opacity(0.9) : Color.black.opacity(0.5),
+                                    in: Circle())
+                        .foregroundStyle(selected ? Color.black : Color.white)
+                }
+                .disabled(z > meter.maxZoom + 0.01)
+            }
+            if !([1.0, 2.0, 5.0, 10.0].contains { abs(meter.zoom - $0) < 0.05 }) {
+                Text(String(format: "%.1f×", meter.zoom))
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.9), in: Capsule())
+                    .foregroundStyle(.black)
+            }
+            if spot {
+                Text(String(format: "Spot %.1f°", meter.spotAngle))
+                    .font(.caption.monospacedDigit())
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
+        }
+    }
+
+    /// The stop to highlight on the ladder sheet.
+    private var ladderHighlight: Double? {
+        guard let ev100 else { return mode == .film && priority == .aperture ? aperture : nil }
+        if mode == .cine {
+            let ev = ev100 + log2(ei / 100) - filterStops
+            return ExposureMath.aperture(ev: ev, shutter: cineShutterTime)
+        }
+        if priority == .shutter {
+            let ev = ev100 + log2(iso / 100) - filterStops
+            return ExposureMath.aperture(ev: ev, shutter: shutterScale.nearest(shutter))
+        }
+        return apertureScale.nearest(aperture)
     }
 
     @ViewBuilder
@@ -251,6 +333,13 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if heldEV == nil, meter.spotClipped {
+                Label("Spot is too bright or too dark compared with the rest of the frame, so the reading may be limited",
+                      systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+
             if heldEV == nil, meter.rangeWarning != .none {
                 Label(meter.rangeWarning == .tooDark
                       ? "Beyond the phone's low-light range, so the reading may be inaccurate"
@@ -319,7 +408,7 @@ struct ContentView: View {
         switch cinePriority {
         case .tStop:
             var r = ExposureResult(primary: tStopScale.label(n), secondary: shutterText,
-                                   exact: "exact " + Format.fNumber(n, precise: true, prefix: "T")
+                                   exact: Format.cineStop(n) + "  ·  exact " + Format.fNumber(n, precise: true, prefix: "T")
                                        + "  ·  shutter " + Format.duration(t))
             if n < tStopScale.values.first! * pow(2, -1.0 / 12) {
                 r.warning = "Too dark: raise EI, lower frame rate or open the shutter angle"

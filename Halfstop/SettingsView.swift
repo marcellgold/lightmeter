@@ -26,8 +26,12 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Scale") {
-                    Toggle("⅓-stop increments", isOn: $thirdStops)
+                Section {
+                    Toggle("⅓-stop steps", isOn: $thirdStops)
+                } header: {
+                    Text("Steps")
+                } footer: {
+                    Text("On: settings move in ⅓ stops (f/5.6, 6.3, 7.1, 8…), like most modern cameras and cine lenses. Off: full stops only (f/5.6, 8, 11…).")
                 }
 
                 Section {
@@ -51,9 +55,9 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Filter compensation")
+                    Text("Filters on the lens")
                 } footer: {
-                    Text("Filters already on the lens or set in the camera (e.g. internal ND). ND 0.3 = 1 stop, ND 0.9 = 3 stops, ND8 = 3 stops, ND1000 = 10 stops. B&W filters: yellow ≈ 1, orange ≈ 2, red ≈ 3 stops.")
+                    Text("Light lost to filters already on the lens or in the camera (internal ND). The meter adds this back for you. ND 0.3 = 1 stop, ND 0.6 = 2, ND 0.9 = 3. Black & white filters: yellow ≈ 1, orange ≈ 2, red ≈ 3 stops.")
                 }
 
                 Section {
@@ -66,30 +70,30 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Film reciprocity")
+                    Text("Long exposures on film (reciprocity)")
                 } footer: {
-                    Text("Film mode only. For metered times longer than 1 s, the corrected time is metered time raised to the power p (Ilford's formula). Check your film's datasheet.")
+                    Text("Film gets less sensitive in exposures longer than about 1 second, so it needs extra time. Pick your film and the meter shows the corrected time. Film mode only; digital cameras don't need this.")
                 }
 
                 Section {
                     Stepper(value: $calibration, in: -5...5, step: 0.1) {
                         HStack {
-                            Text("Offset")
+                            Text("Correction")
                             Spacer()
                             Text(Format.signed(calibration) + " EV").foregroundStyle(.secondary)
                         }
                     }
                     if let raw = meter.ev100 {
                         HStack {
-                            Text("Phone reads now")
+                            Text("This phone reads")
                             Spacer()
                             Text("EV " + Format.ev(raw + calibration))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
-                        Picker("Reference", selection: $useCameraSettings) {
-                            Text("Camera settings").tag(true)
-                            Text("EV value").tag(false)
+                        Picker("Compare with", selection: $useCameraSettings) {
+                            Text("A camera").tag(true)
+                            Text("A light meter (EV)").tag(false)
                         }
                         .pickerStyle(.segmented)
                         if useCameraSettings {
@@ -105,36 +109,43 @@ struct SettingsView: View {
                                 ForEach(scale.values, id: \.self) { Text(scale.format($0)).tag($0) }
                             }
                             HStack {
-                                Text("Camera says")
+                                Text("Camera's correct exposure")
                                 Spacer()
                                 Text("EV " + Format.ev(cameraReferenceEV)).monospacedDigit()
                             }
                         } else {
                             Stepper(value: $referenceEV, in: -6...22, step: 0.1) {
                                 HStack {
-                                    Text("Reference meter")
+                                    Text("Light meter says")
                                     Spacer()
                                     Text("EV " + Format.ev(referenceEV)).monospacedDigit()
                                 }
                             }
                         }
-                        Button("Match reference") {
+                        Button("Match the phone to this") {
                             let reference = useCameraSettings ? cameraReferenceEV : referenceEV
-                            calibration = ((reference - raw) * 10).rounded() / 10
+                            let base = meter.calibrateToCurrentView() ?? raw
+                            calibration = ((reference - base) * 10).rounded() / 10
                         }
                     }
-                    Button("Reset offset", role: .destructive) { calibration = 0 }
+                    Button("Reset correction", role: .destructive) { calibration = 0 }
                 } header: {
                     Text("Calibration")
                 } footer: {
-                    Text("Fill the phone's view and the reference with the same evenly lit grey card. Enter the settings that give a correct exposure of the card on your camera (meter at zero, or 18% grey on false colour / waveform), or a handheld meter's EV at ISO 100, then tap Match reference.")
+                    Text("Makes this phone agree with a camera or meter you trust. 1) Point the phone (Center mode) and your camera at the same evenly lit grey card. 2) Set the camera so the card is correctly exposed (exposure meter at 0, or 18% grey on false colour). 3) Enter those camera settings above. 4) While the phone still sees the card, tap Match.")
                 }
 
-                Section("Camera values (diagnostics)") {
-                    LabeledContent("Lens", value: Format.fNumber(meter.cameraAperture, precise: true))
-                    LabeledContent("Shutter", value: Format.duration(meter.cameraShutter))
-                    LabeledContent("ISO", value: String(format: "%.0f", meter.cameraISO))
-                    LabeledContent("Target offset", value: Format.signed(meter.cameraOffset) + " EV")
+                Section {
+                    DisclosureGroup("What the phone camera is doing") {
+                        LabeledContent("Phone lens", value: Format.fNumber(meter.cameraAperture, precise: true))
+                        LabeledContent("Phone shutter", value: Format.duration(meter.cameraShutter))
+                        LabeledContent("Phone ISO", value: String(format: "%.0f", meter.cameraISO))
+                        LabeledContent("Exposure error", value: Format.signed(meter.cameraOffset) + " EV")
+                    }
+                } header: {
+                    Text("Advanced")
+                } footer: {
+                    Text("The phone's own camera settings that the reading is calculated from. Only useful for troubleshooting.")
                 }
             }
             .navigationTitle("Settings")

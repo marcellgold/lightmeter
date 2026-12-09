@@ -126,6 +126,18 @@ enum Format {
 
     static func ev(_ ev: Double) -> String { String(format: "%.1f", ev) }
 
+    /// Cinema-style stop: the full stop below plus tenths of a stop, e.g. "T2.8 +4/10".
+    static func cineStop(_ n: Double, prefix: String = "T") -> String {
+        guard n > 0, n.isFinite else { return "--" }
+        let stopsAboveOne = 2 * log2(n)
+        var base = Int((stopsAboveOne + 0.05).rounded(.down))
+        var tenths = Int(((stopsAboveOne - Double(base)) * 10).rounded())
+        if tenths >= 10 { base += 1; tenths = 0 }
+        guard base >= 0, base < StopLadder.full.count else { return fNumber(n, precise: true, prefix: prefix) }
+        let label = fNumber(StopLadder.full[base], prefix: prefix)
+        return tenths <= 0 ? label : "\(label) +\(tenths)/10"
+    }
+
     static func stops(_ s: Double) -> String {
         let thirds = Int((s * 3).rounded())
         let whole = thirds / 3
@@ -173,4 +185,17 @@ enum ReciprocityProfile: String, CaseIterable, Identifiable {
         case .custom: return custom
         }
     }
+}
+
+
+/// Standard marked aperture / T-stop values.
+enum StopLadder {
+    /// Full stops: each one lets in half the light of the one before.
+    static let full: [Double] = [1, 1.4, 2, 2.8, 4, 5.6, 8, 11, 16, 22, 32, 45, 64]
+    /// The two ⅓ stops after each full stop.
+    static let thirds: [[Double]] = [[1.1, 1.2], [1.6, 1.8], [2.2, 2.5], [3.2, 3.5], [4.5, 5],
+                                     [6.3, 7.1], [9, 10], [13, 14], [18, 20], [25, 29], [36, 40],
+                                     [51, 57], []]
+    /// The ½ stop after each full stop.
+    static let halves: [Double] = [1.2, 1.7, 2.4, 3.3, 4.8, 6.7, 9.5, 13, 19, 27, 38, 54, 0]
 }
